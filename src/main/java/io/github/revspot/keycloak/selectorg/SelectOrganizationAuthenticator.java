@@ -69,17 +69,31 @@ public class SelectOrganizationAuthenticator implements Authenticator {
             return;
         }
 
-        OrganizationProvider orgProvider = context.getSession().getProvider(OrganizationProvider.class);
-        if (orgProvider == null) {
+        if (context.getSession().getProvider(OrganizationProvider.class) == null) {
             log.info("No organization provider found");
             context.success();
             return;
         }
 
-        List<OrganizationModel> orgs = orgProvider.getByMember(user)
-                .filter(OrganizationModel::isEnabled)
-                .collect(Collectors.toList());
+        startSelection(context);
+    }
+
+    @Override
+    public void action(AuthenticationFlowContext context) {
+        processSelection(context);
+    }
+
+    /**
+     * Auto-selects the user's single organization, or renders the organization picker if the user is a member of
+     * several organizations. Also used by {@link CookieOrganizationAuthenticator} to switch the organization of an
+     * existing SSO session.
+     */
+    void startSelection(AuthenticationFlowContext context) {
+        UserModel user = context.getUser();
+        List<OrganizationModel> orgs = getEnabledOrganizations(context, user);
         log.info("User " + user.getUsername() + " is assigned to organizations: " + orgs.stream().map(OrganizationModel::getName).collect(Collectors.joining(", ")));
+
+        OrganizationSessionHelper.setOrganizationCount(context, orgs.size());
 
         if (orgs.isEmpty()) {
             context.failure(AuthenticationFlowError.ACCESS_DENIED);
@@ -87,7 +101,7 @@ public class SelectOrganizationAuthenticator implements Authenticator {
         }
 
         if (orgs.size() == 1) {
-            OrganizationModel selectedOrg = orgs.get(0);
+            OrganizationModel selectedOrg = orgs.getFirst();
             OrganizationSessionHelper.setSelectedOrganization(context, selectedOrg.getId(), selectedOrg.getName());
             context.success();
             return;
@@ -97,21 +111,20 @@ public class SelectOrganizationAuthenticator implements Authenticator {
         showOrgPicker(context, user, orgs);
     }
 
-    @Override
-    public void action(AuthenticationFlowContext context) {
+    /**
+     * Handles the submitted organization picker form.
+     */
+    void processSelection(AuthenticationFlowContext context) {
         MultivaluedMap<String, String> formData = context.getHttpRequest().getDecodedFormParameters();
         String selectedOrgAlias = formData.getFirst("kc.org");
 
         if (selectedOrgAlias == null || selectedOrgAlias.isBlank()) {
-            authenticate(context);
+            startSelection(context);
             return;
         }
 
         UserModel user = context.getUser();
-        OrganizationProvider orgProvider = context.getSession().getProvider(OrganizationProvider.class);
-
-        OrganizationModel selectedOrg = orgProvider.getByMember(user)
-                .filter(OrganizationModel::isEnabled)
+        OrganizationModel selectedOrg = getEnabledOrganizations(context, user).stream()
                 .filter(org -> selectedOrgAlias.equals(org.getAlias()) || selectedOrgAlias.equals(org.getName()))
                 .findFirst()
                 .orElse(null);
@@ -123,6 +136,13 @@ public class SelectOrganizationAuthenticator implements Authenticator {
 
         OrganizationSessionHelper.setSelectedOrganization(context, selectedOrg.getId(), selectedOrg.getName());
         context.success();
+    }
+
+    private static List<OrganizationModel> getEnabledOrganizations(AuthenticationFlowContext context, UserModel user) {
+        OrganizationProvider orgProvider = context.getSession().getProvider(OrganizationProvider.class);
+        return orgProvider.getByMember(user)
+                .filter(OrganizationModel::isEnabled)
+                .collect(Collectors.toList());
     }
 
     private void showOrgPicker(AuthenticationFlowContext context, UserModel user,
@@ -184,10 +204,12 @@ public class SelectOrganizationAuthenticator implements Authenticator {
             return name;
         }
 
+        @SuppressWarnings("unused")
         public String getAlias() {
             return alias;
         }
 
+        @SuppressWarnings("unused")
         public String getLogoUrl() {
             return logoUrl;
         }

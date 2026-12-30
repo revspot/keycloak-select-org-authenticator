@@ -15,10 +15,12 @@ import org.keycloak.models.UserModel;
 import org.keycloak.organization.protocol.mappers.oidc.OrganizationScope;
 import org.keycloak.organization.utils.Organizations;
 import org.keycloak.protocol.LoginProtocol;
+import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.services.messages.Messages;
 import org.keycloak.services.util.AuthenticationFlowURLHelper;
 import org.keycloak.sessions.AuthenticationSessionModel;
+import org.keycloak.util.TokenUtil;
 
 import java.net.URI;
 
@@ -28,6 +30,8 @@ import java.net.URI;
 public class CookieOrganizationAuthenticator implements Authenticator {
 
     private static final Logger log = Logger.getLogger(CookieOrganizationAuthenticator.class);
+
+    private final SelectOrganizationAuthenticator organizationSelector = new SelectOrganizationAuthenticator();
 
     @Override
     public boolean requiresUser() {
@@ -89,16 +93,23 @@ public class CookieOrganizationAuthenticator implements Authenticator {
                     context.attachUserSession(authResult.session());
 
                     if (isOrganizationContext(context)) {
-                        // Remark: original CookieAuthenticator would trigger re-authentication - this is the relevant change here
-                        String previousOrgId = OrganizationSessionHelper.getOrganizationId(authResult.session());
-                        String previousOrgName = OrganizationSessionHelper.getOrganizationName(authResult.session());
-                        if (previousOrgId != null && previousOrgName != null) {
-                            OrganizationSessionHelper.setSelectedOrganization(context, previousOrgId, previousOrgName);
-                            log.info("SUCCESS: authentication ok with organization " + previousOrgId + " - " + previousOrgName);
-                            context.success();
+                        if (isOrganizationSwitchRequested(context)) {
+                            // Remark: added to the original CookieAuthenticator - keep the SSO session, but let the user
+                            // choose the organization again (client sent prompt=select_account)
+                            log.info("SWITCH: organization switch requested by client, showing organization selection");
+                            organizationSelector.startSelection(context);
                         } else {
-                            log.info("ATTEMPTED: authentication for organization context failed, no previous org found");
-                            context.attempted();
+                            // Remark: original CookieAuthenticator would trigger re-authentication - this is the relevant change here
+                            String previousOrgId = OrganizationSessionHelper.getOrganizationId(authResult.session());
+                            String previousOrgName = OrganizationSessionHelper.getOrganizationName(authResult.session());
+                            if (previousOrgId != null && previousOrgName != null) {
+                                OrganizationSessionHelper.setSelectedOrganization(context, previousOrgId, previousOrgName);
+                                log.info("SUCCESS: authentication ok with organization " + previousOrgId + " - " + previousOrgName);
+                                context.success();
+                            } else {
+                                log.info("ATTEMPTED: authentication for organization context failed, no previous org found");
+                                context.attempted();
+                            }
                         }
                     } else {
                         log.info("SUCCESS: authentication ok");
@@ -133,9 +144,26 @@ public class CookieOrganizationAuthenticator implements Authenticator {
         return true;
     }
 
+    /**
+     * Only reached if {@link #authenticate} rendered the organization picker for an organization switch.
+     */
     @Override
     public void action(AuthenticationFlowContext context) {
+        AuthenticationManager.AuthResult authResult = AuthenticationManager.authenticateIdentityCookie(context.getSession(),
+                context.getRealm(), true);
+        if (authResult == null || context.getUser() == null || !authResult.user().getId().equals(context.getUser().getId())) {
+            // SSO session expired (or changed) while the organization picker was shown
+            log.info("RESET: SSO session lost during organization switch, restarting flow");
+            context.resetFlow();
+            return;
+        }
+        context.attachUserSession(authResult.session());
+        organizationSelector.processSelection(context);
+    }
 
+    private boolean isOrganizationSwitchRequested(AuthenticationFlowContext context) {
+        String prompt = context.getAuthenticationSession().getClientNote(OIDCLoginProtocol.PROMPT_PARAM);
+        return TokenUtil.hasPrompt(prompt, OIDCLoginProtocol.PROMPT_VALUE_SELECT_ACCOUNT);
     }
 
     @Override

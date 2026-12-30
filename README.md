@@ -102,6 +102,27 @@ Each `OrgBean` exposes:
 |------|-------|-------|----------|
 | `kc.org` | authNote + clientNote | Organization ID (UUID) | Keycloak Organization Membership mapper |
 | `kc.org.name` | authNote | Organization name | Available for custom mappers |
+| `kc.org.count` | userSessionNote | Number of the user's enabled organizations | User Session Note mapper (e.g. claim `org_count`) |
+
+## Switch Organization
+
+A client can let a logged-in user switch to another organization **without logging out**: it sends a regular
+authorization request with `prompt=select_account` (standard OIDC; Keycloak accepts it but otherwise ignores it).
+
+If the SSO cookie is valid, **Cookie (Organization)** shows the organization picker instead of reusing the
+organization selected before. The existing SSO session is kept, so no password or 2FA is asked. After the user picks
+an organization, the client gets new tokens for that organization. Without a valid SSO session, the normal login flow
+runs and **Select Organization (Post-Auth)** shows the picker as usual.
+
+keycloak-js:
+
+```ts
+keycloak.login({ prompt: 'select_account' as KeycloakLoginOptions['prompt'] });
+```
+
+To show the "Switch organization" button only when the user is in more than one organization, map the user session
+note `kc.org.count` into the token: on the client's dedicated scope, add a **User Session Note** mapper with
+user session note `kc.org.count`, token claim name `org_count` and claim JSON type `int`.
 
 ## Compatibility
 When upgrading Keycloak, check the compatibility of this plugin with the new version.
